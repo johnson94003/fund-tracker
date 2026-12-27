@@ -33,7 +33,7 @@ async function run(action, payload, successMessage) {
     try {
         const result = await call(action, payload);
         if (result.status === 'denied') {
-            showLogin(result.message);
+            showLogin(passcode ? result.message : '');
             return false;
         }
         if (result.status !== 'success') {
@@ -67,34 +67,45 @@ function newId() {
 
 // ---------- 登入 ----------
 
-function showLogin(message = '') {
+// 試算表有設密碼時才會用到
+function showLogin(message) {
     passcode = '';
     localStorage.removeItem(PASS_KEY);
+    showGate(message, true);
+}
+
+function showGate(message, askPasscode) {
     $('app').hidden = true;
     $('login-screen').hidden = false;
+    $('passcode-field').hidden = !askPasscode;
+    $('login-button').textContent = askPasscode ? '進入' : '重新連線';
     $('login-error').textContent = message;
 }
 
 async function login() {
     if (!API_URL) {
-        showLogin('還沒接上試算表');
+        showGate('還沒接上試算表', false);
         return;
     }
     setBusy(true);
     try {
         const result = await call('getState');
-        if (result.status !== 'success') {
-            showLogin(result.message);
+        if (result.status === 'denied') {
+            showLogin(passcode ? result.message : '');
             return;
         }
-        localStorage.setItem(PASS_KEY, passcode);
+        if (result.status !== 'success') {
+            showGate(result.message, false);
+            return;
+        }
+        if (passcode) localStorage.setItem(PASS_KEY, passcode);
         state = result.data;
         $('login-screen').hidden = true;
         $('app').hidden = false;
         render(true);
     } catch (err) {
         console.error(err);
-        $('login-error').textContent = '連不上試算表，請稍後再試';
+        showGate('連不上試算表，請稍後再試', false);
     } finally {
         setBusy(false);
     }
@@ -275,9 +286,9 @@ document.querySelectorAll('.quick-amount-btn').forEach(b => b.addEventListener('
 }));
 $('login-screen').addEventListener('submit', e => {
     e.preventDefault();
-    passcode = $('passcode').value.trim();
+    if (!$('passcode-field').hidden) passcode = $('passcode').value.trim();
     $('passcode').value = '';
     login();
 });
 
-if (passcode) login();
+login();

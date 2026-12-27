@@ -8,20 +8,22 @@
     <meta name="robots" content="noindex">
     <!-- Use Google Fonts -->
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="style.css">
+    <link rel="stylesheet" href="style.css?v=2">
     <!-- Font Awesome -->
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
 </head>
 
 <body>
     <!-- 密碼畫面 -->
-    <form class="login-screen" id="login-screen">
+    <form class="login-screen" id="login-screen" hidden>
         <div class="glass-panel login-box">
             <h1>公積金記帳</h1>
-            <label for="passcode">請輸入密碼</label>
-            <input type="password" id="passcode" class="form-control" autocomplete="current-password" required>
+            <div id="passcode-field">
+                <label for="passcode">請輸入密碼</label>
+                <input type="password" id="passcode" class="form-control" autocomplete="current-password">
+            </div>
             <p class="login-error" id="login-error" role="alert"></p>
-            <button class="btn btn-primary btn-block" type="submit">進入</button>
+            <button class="btn btn-primary btn-block" type="submit" id="login-button">進入</button>
         </div>
     </form>
 
@@ -183,8 +185,8 @@
     <!-- Toast Notification -->
     <div id="toast-container" class="toast-container"></div>
 
-    <script src="config.js"></script>
-    <script src="app.js"></script>
+    <script src="config.js?v=2"></script>
+    <script src="app.js?v=2"></script>
 </body>
 
 </html>
