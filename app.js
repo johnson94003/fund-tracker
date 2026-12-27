@@ -1,9 +1,9 @@
-// 公積金記帳：網頁端。餘額一律由試算表端計算，網頁只負責送出和顯示。
+// 兩人分帳：網頁端。誰欠誰一律由試算表端計算，網頁只負責送出和顯示。
 
 const PASS_KEY = 'fund-tracker-passcode';
 const $ = id => document.getElementById(id);
 
-let state = { members: [], transactions: [], totalPool: 0 };
+let state = { members: [], records: [], total: 0, debt: null };
 let passcode = localStorage.getItem(PASS_KEY) || '';
 let busy = false;
 let pending = {}; // 送出失敗的那一筆，重按時沿用同一個編號，避免重複扣款
@@ -22,7 +22,7 @@ function setBusy(on) {
     busy = on;
     $('loader').hidden = !on;
     document.querySelectorAll('#app .btn, #btn-sync, #login-screen .btn').forEach(b => {
-        b.disabled = on || b.dataset.locked === 'true';
+        b.disabled = on;
     });
 }
 
@@ -139,75 +139,62 @@ function fill(container, nodes, emptyText, emptyTag = 'div') {
     container.replaceChildren(...(nodes.length ? nodes : [el(emptyTag, 'empty', emptyText)]));
 }
 
-// resetForms 為 false 時保留打到一半的金額
+// resetForms 為 false 時保留打到一半的內容
 function render(resetForms) {
-    $('total-pool-balance').textContent = money(state.totalPool);
-    $('member-count-badge').textContent = state.members.length + ' 人';
+    const { members, records, total, debt } = state;
 
-    fill($('member-dashboard-grid'), state.members.map(m => {
-        const low = m.balance < 0;
-        return el('div', 'member-card glass-panel' + (low ? ' danger' : ''),
-            el('div', 'member-info', el('h3', '', m.name), el('p', '', low ? '餘額不足，需要儲值' : '餘額充足')),
-            el('div', 'member-balance ' + (low ? 'text-danger' : 'text-success'), money(m.balance)));
-    }), '還沒有成員，請先到「成員」新增。');
+    $('debt-label').textContent = debt ? `${debt.from} 要給 ${debt.to}` : (members.length < 2 ? '請先到「成員」新增兩個人' : '目前');
+    $('debt-amount').textContent = debt ? money(debt.amount) : (members.length < 2 ? '' : '互不相欠');
+    $('btn-settle').hidden = !debt;
+    $('total-badge').textContent = '總花費 ' + money(total);
 
-    fill($('history-list'), [...state.transactions].sort((a, b) => new Date(b.date) - new Date(a.date)).map(t => {
-        const income = t.type === 'topup';
+    const most = Math.max(...members.map(m => m.paid));
+    fill($('member-grid'), members.map(m => el('div', 'member-card glass-panel',
+        el('div', 'member-info', el('h3', '', m.name), el('p', '', debt && m.paid === most ? '出比較多' : '')),
+        el('div', 'member-balance', money(m.paid)))), '還沒有成員。');
+    if (records.some(r => r.type === 'settle')) {
+        $('member-grid').append(el('p', 'subtitle', '還給對方的錢也算在自己出的金額裡。'));
+    }
+
+    fill($('history-list'), [...records].reverse().map(r => {
+        const settled = r.type === 'settle';
+        const title = settled ? `${r.payer} ${r.title}` : r.title;
         return el('li', 'history-item',
             el('div', 'history-detail',
-                el('div', 'history-title', icon(income ? 'fa-arrow-down text-success' : 'fa-utensils text-danger'), ' ' + t.title),
-                el('div', 'history-time', formatDate(t.date) + (t.details ? ' · ' + t.details : ''))),
-            el('div', 'history-amount ' + (income ? 'positive' : 'negative'), (income ? '+' : '-') + money(t.amount)));
-    }), '還沒有交易紀錄。', 'li');
+                el('div', 'history-title', icon(settled ? 'fa-check text-success' : 'fa-receipt'), ' ' + title),
+                el('div', 'history-time', (settled ? '' : `${r.payer} 出錢 · `) + formatDate(r.date))),
+            el('div', 'member-actions', el('span', 'history-amount', money(r.amount)),
+                deleteButton(title, `確定要刪除「${title}」${money(r.amount)} 嗎？刪掉就不能復原。`,
+                    () => run('deleteRecord', { recordId: r.id }, '已刪除，金額已重算'))));
+    }), '還沒有紀錄。', 'li');
 
-    fill($('member-manage-list'), state.members.map(m => {
-        const button = el('button', 'btn btn-danger-outline', icon('fa-trash'));
-        button.setAttribute('aria-label', '刪除 ' + m.name);
-        if (m.balance !== 0) {
-            button.dataset.locked = 'true';
-            button.title = '餘額是 0 才能刪除';
-        }
-        button.addEventListener('click', () => {
-            if (confirm(`確定要刪除 ${m.name} 嗎？`)) run('deleteMember', { memberId: m.id }, `已刪除 ${m.name}`);
-        });
-        return el('li', 'member-manage-item',
-            el('div', 'member-name-display', icon('fa-user'), ' ' + m.name),
-            el('div', 'member-actions', el('span', m.balance < 0 ? 'text-danger' : '', money(m.balance)), button));
-    }), '還沒有成員。', 'li');
+    $('add-member-panel').hidden = members.length >= 2;
+    fill($('member-manage-list'), members.map(m => el('li', 'member-manage-item',
+        el('div', 'member-name-display', icon('fa-user'), ' ' + m.name),
+        records.length ? '' : deleteButton(m.name, `確定要刪除 ${m.name} 嗎？`,
+            () => run('deleteMember', { memberId: m.id }, `已刪除 ${m.name}`)))), '還沒有成員。', 'li');
 
-    renderForms(resetForms);
+    renderPayers(resetForms ? '' : selectedPayer());
 }
 
-function renderForms(reset) {
-    const typed = {};
-    if (!reset) amountInputs().forEach(i => { typed[i.dataset.id] = i.value; });
-    const selected = reset ? '' : $('topup-member-select').value;
-
-    fill($('expense-members-list'), state.members.map(m => {
-        const input = el('input', 'form-control expense-amount-input');
-        Object.assign(input, { type: 'number', min: '0', step: '1', placeholder: '0', inputMode: 'numeric', value: typed[m.id] || '' });
-        input.dataset.id = m.id;
-        input.setAttribute('aria-label', m.name + ' 的金額');
-        input.addEventListener('input', updateTotal);
-        return el('div', 'expense-member-item',
-            el('div', 'expense-member-name', icon('fa-user-circle'), ' ' + m.name),
-            el('div', 'numpad-input-wrapper expense-member-input', input));
-    }), '還沒有成員可以結帳。');
-    updateTotal();
-
-    const first = new Option('選擇成員', '');
-    first.disabled = true;
-    $('topup-member-select').replaceChildren(first,
-        ...state.members.map(m => new Option(`${m.name}（目前 ${money(m.balance)}）`, m.id)));
-    $('topup-member-select').value = state.members.some(m => m.id === selected) ? selected : '';
+function deleteButton(name, question, action) {
+    const button = el('button', 'btn btn-danger-outline btn-delete', icon('fa-trash'));
+    button.setAttribute('aria-label', '刪除 ' + name);
+    button.addEventListener('click', () => { if (confirm(question)) action(); });
+    return button;
 }
 
-function amountInputs() {
-    return [...document.querySelectorAll('.expense-amount-input')];
+function selectedPayer() {
+    const input = document.querySelector('input[name=payer]:checked');
+    return input ? input.value : '';
 }
 
-function updateTotal() {
-    $('expense-total-preview').textContent = money(amountInputs().reduce((sum, i) => sum + (Number(i.value) || 0), 0));
+function renderPayers(selected) {
+    fill($('payer-options'), state.members.map(m => {
+        const input = el('input');
+        Object.assign(input, { type: 'radio', name: 'payer', value: m.id, checked: m.id === selected });
+        return el('label', 'payer-option', input, el('span', '', m.name));
+    }), '請先到「成員」新增兩個人。');
 }
 
 function switchView(target) {
@@ -225,46 +212,35 @@ function showToast(message, type) {
 // ---------- 操作 ----------
 
 async function submitExpense() {
-    const filled = amountInputs().filter(i => i.value !== '' && Number(i.value) !== 0);
-    // 瀏覽器會把打錯的數字當成空白，這裡一起擋下來
-    if (amountInputs().some(i => i.validity.badInput) ||
-        filled.some(i => !Number.isInteger(Number(i.value)) || Number(i.value) < 0)) {
-        showToast('金額必須是大於 0 的整數', 'error');
-        return;
-    }
-    if (!filled.length) {
-        showToast('請至少輸入一位成員的金額', 'error');
-        return;
-    }
-    const items = filled.map(i => ({ memberId: i.dataset.id, amount: Number(i.value) }));
-    const total = items.reduce((sum, i) => sum + i.amount, 0);
-    if (await submit('expense', { title: $('expense-title').value.trim(), items }, `已扣款 ${money(total)}`)) {
-        $('expense-title').value = '';
-        switchView('dashboard');
-    }
-}
-
-async function submitTopup() {
-    const memberId = $('topup-member-select').value;
-    const amount = Number($('topup-amount').value);
-    if (!memberId) {
-        showToast('請選擇成員', 'error');
+    const payerId = selectedPayer();
+    const amount = Number($('expense-amount').value);
+    if (!payerId) {
+        showToast('請選擇誰出錢', 'error');
         return;
     }
     if (!Number.isInteger(amount) || amount <= 0) {
         showToast('金額必須是大於 0 的整數', 'error');
         return;
     }
-    const name = state.members.find(m => m.id === memberId).name;
-    if (await submit('topup', { memberId, amount }, `${name} 已儲值 ${money(amount)}`)) {
-        $('topup-amount').value = '';
+    const name = state.members.find(m => m.id === payerId).name;
+    if (await submit('addExpense', { payerId, amount, title: $('expense-title').value.trim() }, `已記下 ${name} 出 ${money(amount)}`)) {
+        $('expense-amount').value = '';
+        $('expense-title').value = '';
+        switchView('dashboard');
+    }
+}
+
+function submitSettle() {
+    const d = state.debt;
+    if (d && confirm(`確定 ${d.from} 已經給 ${d.to} ${money(d.amount)} 了嗎？`)) {
+        submit('settle', { fromId: d.fromId, amount: d.amount }, '已結清');
     }
 }
 
 async function submitMember() {
     const name = $('new-member-name').value.trim();
     if (!name) {
-        showToast('請輸入成員名稱', 'error');
+        showToast('請輸入名字', 'error');
         return;
     }
     if (await submit('addMember', { name }, `已新增 ${name}`)) $('new-member-name').value = '';
@@ -276,14 +252,11 @@ document.querySelectorAll('.nav-btn[data-target]').forEach(b => b.addEventListen
 }));
 $('btn-sync').addEventListener('click', () => run('getState', {}, '已同步'));
 $('btn-submit-expense').addEventListener('click', submitExpense);
-$('btn-submit-topup').addEventListener('click', submitTopup);
+$('btn-settle').addEventListener('click', submitSettle);
 $('btn-add-member').addEventListener('click', submitMember);
 $('new-member-name').addEventListener('keydown', e => {
     if (e.key === 'Enter' && !e.isComposing) submitMember(); // 注音選字按 Enter 時不送出
 });
-document.querySelectorAll('.quick-amount-btn').forEach(b => b.addEventListener('click', () => {
-    $('topup-amount').value = (Number($('topup-amount').value) || 0) + Number(b.dataset.amount);
-}));
 $('login-screen').addEventListener('submit', e => {
     e.preventDefault();
     if (!$('passcode-field').hidden) passcode = $('passcode').value.trim();
